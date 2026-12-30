@@ -1,0 +1,155 @@
+# Costnative Kubernetes agent. The agent's own settings come first, each setting one COSTNATIVE_*
+# environment variable; the agent's README lists them.
+
+# The cluster token Costnative shows once under Settings, Integrations, Kubernetes, Add cluster (or
+# New token in the cluster's row menu). It names its cluster and may report only that one; the agent
+# reads which at start and exits on a token every report would be refused with. Either set it here,
+# and the chart creates a Secret for it, or name an existing Secret in existingSecret. A cluster token
+# does not expire; it stops when revoked or when the account that minted it is disabled or deleted.
+# Rotate it as the chart README's "Rotate the token" says: the agent reads the Secret before each
+# request, so a new token reaches it without a restart.
+clusterToken: ""
+# An existing Secret holding the token, used instead of clusterToken.
+existingSecret:
+  name: ""
+  key: token
+
+# The API the agent reports to.
+baseUrl: https://api.costnative.com
+# The time between polls: 5s, 10s, 15s, 30s or 60s.
+pollingInterval: 60s
+
+kubelet:
+  # The node address types tried, in order, to reach each kubelet on its secure port.
+  addressTypes:
+    - InternalIP
+    - InternalDNS
+    - Hostname
+    - ExternalIP
+    - ExternalDNS
+  # Skip verifying kubelet serving certificates. Needed where kubelets serve self-signed
+  # certificates, as kind and Talos do by default.
+  insecureSkipVerify: false
+
+# What the agent sends beyond usage.
+collect:
+  # Pod label keys to send. "*" sends every pod label, and an empty list sends none.
+  podLabels: ["*"]
+  # Pod annotation keys to send, at most 10, values cut to 100 characters. An empty list sends none.
+  podAnnotations: []
+  # Send each namespace's labels with its pods. Grants listing namespaces.
+  namespaceLabels: false
+  # Send each bound volume's claim labels. Grants listing claims cluster-wide.
+  volumeClaimLabels: false
+
+# A proxy for report traffic only.
+proxy:
+  # Such as http://proxy.internal:3128, without credentials: a proxy that needs them is named in
+  # proxy.existingSecret instead.
+  url: ""
+  # An existing Secret holding the proxy's URL, credentials included, used instead of proxy.url.
+  existingSecret:
+    name: ""
+    key: ""
+# PEM certificates the agent trusts for report traffic beside the public ones, for a proxy that
+# re-signs TLS with its own CA: an existing ConfigMap or Secret, one of the two, and its key.
+caBundle:
+  configMap: ""
+  secret: ""
+  key: ca.crt
+
+# debug, info, warn or error.
+logLevel: info
+# Extra environment variables for the agent container.
+extraEnv: []
+
+# The volume that holds the buffer of unsent reports, the open window's snapshot, the agent's instance
+# ID and the cluster it read from its token. Without it they live in an emptyDir, which loses them when
+# the pod is rescheduled. The chart owns the claim, so helm uninstall deletes it.
+persistence:
+  enabled: true
+  # An upgrade can raise it where the StorageClass allows expansion.
+  size: 1Gi
+  # Empty uses the cluster's default class. Kubernetes does not let it change on an existing claim.
+  storageClass: ""
+  # An existing claim in the release's namespace, used instead of one the chart creates, and kept by
+  # helm uninstall.
+  existingClaim: ""
+
+image:
+  repository: ghcr.io/costnative/kubernetes-agent
+  # Defaults to the chart's appVersion.
+  tag: ""
+  # sha256:<hex>. When set, the image is pulled by this digest and the tag is ignored. A released
+  # chart carries the digest of its appVersion image.
+  digest: ""
+  pullPolicy: IfNotPresent
+
+imagePullSecrets: []
+nameOverride: ""
+fullnameOverride: ""
+
+resources:
+  requests:
+    cpu: 50m
+    memory: 64Mi
+  limits:
+    memory: 256Mi
+
+nodeSelector: {}
+tolerations: []
+affinity: {}
+podLabels: {}
+podAnnotations: {}
+priorityClassName: ""
+# The pod's DNS settings, such as nameservers, searches or options: [{name: ndots, value: "2"}].
+dnsConfig: {}
+
+# A PodDisruptionBudget for the agent pod, with exactly one of maxUnavailable and minAvailable, a
+# number or a percentage. The agent is one pod, so maxUnavailable: 0 or minAvailable: 1 stops every
+# drain of its node, and with it node upgrades, until the budget is removed. An eviction loses no
+# report while persistence is on: the agent buffers what it has not sent on its volume.
+podDisruptionBudget: {}
+
+# The agent's health and readiness probes on /healthz and /readyz. Only the timings are set here;
+# initialDelaySeconds 0 starts probing at once.
+livenessProbe:
+  initialDelaySeconds: 0
+  periodSeconds: 30
+  timeoutSeconds: 5
+  failureThreshold: 3
+readinessProbe:
+  initialDelaySeconds: 0
+  periodSeconds: 10
+  timeoutSeconds: 5
+  failureThreshold: 3
+
+serviceAccount:
+  create: true
+  # Defaults to the release's full name.
+  name: ""
+  annotations: {}
+
+podSecurityContext:
+  runAsNonRoot: true
+  runAsUser: 1000
+  runAsGroup: 1000
+  fsGroup: 1000
+  seccompProfile:
+    type: RuntimeDefault
+
+securityContext:
+  allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: true
+  capabilities:
+    drop:
+      - ALL
+
+# Serves /metrics, /healthz and /readyz.
+service:
+  port: 9010
+
+serviceMonitor:
+  enabled: false
+  interval: 60s
+  labels: {}

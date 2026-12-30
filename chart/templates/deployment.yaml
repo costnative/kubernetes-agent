@@ -1,0 +1,196 @@
+{{- /*
+Values sit in the release, which anyone who can read its Secret reads, so proxy credentials belong in
+a Secret the chart only references. The refusal never prints the value, which would show them.
+*/ -}}
+{{- $proxy := .Values.proxy.url -}}
+{{- $proxySecret := .Values.proxy.existingSecret -}}
+{{- if regexMatch "^\\s*([A-Za-z][A-Za-z0-9+.-]*://)?[^/?#]*@" $proxy -}}
+{{- fail "proxy.url carries credentials: put the proxy URL in a Secret and name it in proxy.existingSecret" -}}
+{{- end -}}
+{{- if ne (empty $proxySecret.name) (empty $proxySecret.key) -}}
+{{- fail "proxy.existingSecret needs both name and key: the Secret and its key holding the proxy URL" -}}
+{{- end -}}
+{{- if and $proxy $proxySecret.name -}}
+{{- fail "set proxy.url or proxy.existingSecret, not both" -}}
+{{- end -}}
+{{- $caBundle := .Values.caBundle -}}
+{{- if and $caBundle.configMap $caBundle.secret -}}
+{{- fail "caBundle names a ConfigMap and a Secret: name one of the two" -}}
+{{- end -}}
+{{- $caDir := "/etc/costnative/ca" -}}
+{{- $tokenDir := "/etc/costnative/token" -}}
+{{- $dataDir := "/var/lib/agent" -}}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "costnative-agent.fullname" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "costnative-agent.labels" . | nindent 4 }}
+spec:
+  replicas: 1
+  # One pod at a time: two would report the same window, and the volume attaches to one node.
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      {{- include "costnative-agent.selectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      {{- with .Values.podAnnotations }}
+      annotations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      labels:
+        {{- include "costnative-agent.selectorLabels" . | nindent 8 }}
+        {{- with .Values.podLabels }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+    spec:
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      serviceAccountName: {{ include "costnative-agent.serviceAccountName" . }}
+      {{- with .Values.priorityClassName }}
+      priorityClassName: {{ . }}
+      {{- end }}
+      terminationGracePeriodSeconds: 30
+      securityContext:
+        {{- toYaml .Values.podSecurityContext | nindent 8 }}
+      containers:
+        - name: agent
+          {{- if .Values.image.digest }}
+          image: "{{ .Values.image.repository }}@{{ .Values.image.digest }}"
+          {{- else }}
+          image: "{{ .Values.image.repository }}:{{ .Values.image.tag | default .Chart.AppVersion }}"
+          {{- end }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          securityContext:
+            {{- toYaml .Values.securityContext | nindent 12 }}
+          env:
+            # The agent reads the file before each request, so a changed Secret reaches it without a
+            # restart.
+            - name: COSTNATIVE_CLUSTER_TOKEN_FILE
+              value: {{ printf "%s/token" $tokenDir | quote }}
+            - name: COSTNATIVE_BASE_URL
+              value: {{ .Values.baseUrl | quote }}
+            - name: COSTNATIVE_POLLING_INTERVAL
+              value: {{ .Values.pollingInterval | quote }}
+            - name: COSTNATIVE_KUBELET_ADDRESS_TYPES
+              value: {{ join "," .Values.kubelet.addressTypes | quote }}
+            - name: COSTNATIVE_KUBELET_INSECURE_SKIP_VERIFY
+              value: {{ .Values.kubelet.insecureSkipVerify | quote }}
+            - name: COSTNATIVE_COLLECT_POD_LABELS
+              value: {{ join "," .Values.collect.podLabels | quote }}
+            - name: COSTNATIVE_COLLECT_POD_ANNOTATIONS
+              value: {{ join "," .Values.collect.podAnnotations | quote }}
+            - name: COSTNATIVE_COLLECT_NAMESPACE_LABELS
+              value: {{ .Values.collect.namespaceLabels | quote }}
+            - name: COSTNATIVE_COLLECT_VOLUME_CLAIM_LABELS
+              value: {{ .Values.collect.volumeClaimLabels | quote }}
+            - name: COSTNATIVE_PROXY_URL
+              {{- if $proxySecret.name }}
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $proxySecret.name | quote }}
+                  key: {{ $proxySecret.key | quote }}
+              {{- else }}
+              value: {{ $proxy | quote }}
+              {{- end }}
+            {{- if or $caBundle.configMap $caBundle.secret }}
+            - name: COSTNATIVE_CA_FILE
+              value: {{ printf "%s/ca.crt" $caDir | quote }}
+            {{- end }}
+            - name: COSTNATIVE_KUBELET_SERVICE_ACCOUNT
+              value: {{ include "costnative-agent.kubeletServiceAccountName" . | quote }}
+            - name: COSTNATIVE_NAMESPACE
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace
+            - name: COSTNATIVE_DATA_DIR
+              value: {{ $dataDir | quote }}
+            - name: COSTNATIVE_METRICS_PORT
+              value: {{ .Values.service.port | quote }}
+            - name: COSTNATIVE_LOG_LEVEL
+              value: {{ .Values.logLevel | quote }}
+            - name: COSTNATIVE_MEMORY_LIMIT
+              valueFrom:
+                resourceFieldRef:
+                  containerName: agent
+                  resource: limits.memory
+            {{- with .Values.extraEnv }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          ports:
+            - name: http
+              containerPort: {{ .Values.service.port }}
+              protocol: TCP
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            {{- toYaml .Values.livenessProbe | nindent 12 }}
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: http
+            {{- toYaml .Values.readinessProbe | nindent 12 }}
+          resources:
+            {{- toYaml .Values.resources | nindent 12 }}
+          volumeMounts:
+            - name: data
+              mountPath: {{ $dataDir }}
+            - name: token
+              mountPath: {{ $tokenDir }}
+              readOnly: true
+            {{- if or $caBundle.configMap $caBundle.secret }}
+            - name: ca
+              mountPath: {{ $caDir }}
+              readOnly: true
+            {{- end }}
+      volumes:
+        - name: token
+          secret:
+            secretName: {{ include "costnative-agent.secretName" . }}
+            items:
+              - key: {{ include "costnative-agent.secretKey" . }}
+                path: token
+        - name: data
+          {{- if .Values.persistence.enabled }}
+          persistentVolumeClaim:
+            claimName: {{ include "costnative-agent.claimName" . }}
+          {{- else }}
+          emptyDir: {}
+          {{- end }}
+        {{- if $caBundle.configMap }}
+        - name: ca
+          configMap:
+            name: {{ $caBundle.configMap | quote }}
+            items:
+              - key: {{ $caBundle.key | quote }}
+                path: ca.crt
+        {{- else if $caBundle.secret }}
+        - name: ca
+          secret:
+            secretName: {{ $caBundle.secret | quote }}
+            items:
+              - key: {{ $caBundle.key | quote }}
+                path: ca.crt
+        {{- end }}
+      {{- with .Values.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.dnsConfig }}
+      dnsConfig:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}

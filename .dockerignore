@@ -1,0 +1,11 @@
+.git
+.gitignore
+.dockerignore
+Dockerfile
+README.md
+*.md
+.idea
+bin/
+dist/
+chart/
+scripts/
