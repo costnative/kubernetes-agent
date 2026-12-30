@@ -1,0 +1,35 @@
+.idea/
+
+# The deny-list template; an allow-list variant of it exists among GitHub's community templates.
+#
+# Binaries for programs and plugins
+*.exe
+*.exe~
+*.dll
+*.so
+*.dylib
+
+# Test binary, built with `go test -c`
+*.test
+
+# Code coverage profiles and other test artifacts
+*.out
+coverage.*
+*.coverprofile
+profile.cov
+
+# Dependency directories (remove the comment below to include it)
+# vendor/
+
+# Go workspace file
+go.work
+go.work.sum
+
+# env file
+.env
+
+# Editor/IDE
+# .idea/
+
+# What a bare `go build ./cmd/agent` leaves here; `make build` writes to bin/
+/agent

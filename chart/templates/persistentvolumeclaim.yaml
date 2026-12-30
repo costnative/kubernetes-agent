@@ -1,0 +1,44 @@
+{{- if and .Values.persistence.enabled (not .Values.persistence.existingClaim) -}}
+{{- /*
+A claim no StorageClass can provision stays Pending, and the pod with it, before the agent can log
+why. So the classes are checked whenever this claim is about to be created: on an install, and on an
+upgrade that finds no claim, such as one that turns persistence on. A claim that exists may already be
+bound, so it is not held to the classes the cluster has now. Offline renders (helm template, Argo CD)
+get an empty map from lookup, with no items key, and pass.
+*/ -}}
+{{- $claim := include "costnative-agent.claimName" . -}}
+{{- $class := .Values.persistence.storageClass -}}
+{{- $classes := lookup "storage.k8s.io/v1" "StorageClass" "" "" -}}
+{{- if and (hasKey $classes "items") (or .Release.IsInstall (not (lookup "v1" "PersistentVolumeClaim" .Release.Namespace $claim))) -}}
+{{- $provisioned := false -}}
+{{- range $classes.items -}}
+{{- $annotations := .metadata.annotations | default dict -}}
+{{- if $class -}}
+{{- if eq .metadata.name $class -}}{{- $provisioned = true -}}{{- end -}}
+{{- else if or (eq (get $annotations "storageclass.kubernetes.io/is-default-class") "true") (eq (get $annotations "storageclass.beta.kubernetes.io/is-default-class") "true") -}}
+{{- $provisioned = true -}}
+{{- end -}}
+{{- end -}}
+{{- if and (not $provisioned) $class -}}
+{{- fail (printf "persistence.storageClass names StorageClass %q, which this cluster does not have, so the agent's volume claim would stay Pending: name one of its classes (kubectl get storageclass), or set persistence.enabled=false for an emptyDir" $class) -}}
+{{- else if not $provisioned -}}
+{{- fail "this cluster has no default StorageClass, so the agent's volume claim would stay Pending: set persistence.storageClass to one of its classes (kubectl get storageclass), or persistence.enabled=false for an emptyDir" -}}
+{{- end -}}
+{{- end -}}
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ $claim }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "costnative-agent.labels" . | nindent 4 }}
+spec:
+  accessModes:
+    - ReadWriteOnce
+  {{- with $class }}
+  storageClassName: {{ . }}
+  {{- end }}
+  resources:
+    requests:
+      storage: {{ .Values.persistence.size }}
+{{- end }}

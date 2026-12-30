@@ -1,0 +1,27 @@
+apiVersion: v2
+name: costnative-agent
+description: Reports Kubernetes usage to Costnative for cost allocation by cluster, namespace and label
+type: application
+version: 0.1.0
+appVersion: "0.1.0"
+# The oldest Kubernetes the agent is tested against: kind smoke tests it and the newest.
+kubeVersion: ">=1.31.0-0"
+keywords:
+  - kubernetes
+  - cost
+  - finops
+home: https://docs.costnative.com/connect/kubernetes
+icon: https://costnative.com/favicon/favicon.svg
+sources:
+  - https://github.com/costnative/kubernetes-agent
+maintainers:
+  - name: Costnative
+    url: https://costnative.com/contact
+# What Artifact Hub shows of the chart. scripts/release-chart.sh adds the released image.
+annotations:
+  artifacthub.io/license: Apache-2.0
+  artifacthub.io/links: |
+    - name: Documentation
+      url: https://docs.costnative.com/connect/kubernetes
+    - name: Agent source
+      url: https://github.com/costnative/kubernetes-agent

@@ -1,0 +1,29 @@
+{{- with .Values.podDisruptionBudget }}
+{{- /*
+A key is set when present and not null; maxUnavailable: 0 is the strictest budget, so a zero counts
+as set, which `with` on the value alone would drop.
+*/ -}}
+{{- $max := and (hasKey . "maxUnavailable") (not (kindIs "invalid" .maxUnavailable)) -}}
+{{- $min := and (hasKey . "minAvailable") (not (kindIs "invalid" .minAvailable)) -}}
+{{- if and $max $min -}}
+{{- fail "podDisruptionBudget sets maxUnavailable and minAvailable: set one of the two" -}}
+{{- end -}}
+{{- if or $max $min }}
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ include "costnative-agent.fullname" $ }}
+  namespace: {{ $.Release.Namespace }}
+  labels:
+    {{- include "costnative-agent.labels" $ | nindent 4 }}
+spec:
+  {{- if $max }}
+  maxUnavailable: {{ toJson .maxUnavailable }}
+  {{- else }}
+  minAvailable: {{ toJson .minAvailable }}
+  {{- end }}
+  selector:
+    matchLabels:
+      {{- include "costnative-agent.selectorLabels" $ | nindent 6 }}
+{{- end }}
+{{- end }}

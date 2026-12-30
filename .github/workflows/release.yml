@@ -1,0 +1,224 @@
+name: release
+
+# Tests the agent, builds its image and packages its chart on every push to main without publishing
+# either. On a vX.Y.Z tag it pushes the image, then the chart of the same version, which pins that image
+# by digest, and creates the GitHub release last. GitHub signs the provenance of both, which a customer
+# checks with `gh attestation verify`. Both packages belong to this repository, so GITHUB_TOKEN can push to
+# them and no registry secret is needed.
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  IMAGE: ghcr.io/${{ github.repository }}
+
+jobs:
+  # The tests run code from every module the agent depends on, so they run in a job of their own whose
+  # token can write nothing.
+  test:
+    name: test
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      # A customer's ~> 0.1.0 pin takes every release only while all of them stay on 0.1, a breaking change included.
+      - name: Refuse a version off 0.1
+        if: github.ref_type == 'tag'
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          [[ "$TAG" =~ ^v0\.1\.(0|[1-9][0-9]*)$ ]] || {
+            echo "::error::$TAG is not v0.1.N: every version stays on 0.1, where only the last number rises"
+            exit 1
+          }
+      - name: Checkout
+        uses: actions/checkout@9f698171ed81b15d1823a05fc7211befd50c8ae0 # v6.0.3
+        with:
+          persist-credentials: false
+      - name: Setup go
+        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+        with:
+          go-version-file: go.mod
+          # A tag run restores caches the default branch wrote, and a restored module skips the go.sum check.
+          cache: false
+      # The last chance to stop a broken agent before its image reaches customers' clusters.
+      - name: Test
+        run: go test ./...
+
+  image:
+    name: image
+    needs: test
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      # All three written on a tag alone: the image, and its attestation, signed with the job's OIDC token.
+      packages: write
+      id-token: write
+      attestations: write
+    outputs:
+      digest: ${{ steps.build.outputs.digest }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@9f698171ed81b15d1823a05fc7211befd50c8ae0 # v6.0.3
+        with:
+          persist-credentials: false
+      # BuildKit compiles the agent and the generator below writes its SBOM. Both are named by digest, because
+      # the tags buildx takes by default can be pushed again, and the attestation would vouch for the result.
+      - name: Set up buildx
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
+        with:
+          driver-opts: image=moby/buildkit:v0.33.1@sha256:cec9f139f45e93c5c69c60f8b07cfad9f43f4ef6b6a6cd917527fea5ff2e3dea
+      - name: Log in to ghcr.io
+        if: github.ref_type == 'tag'
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # The released chart pulls the image by digest. The plain semver tag is the one a chart whose digest
+      # is cleared pulls, from its appVersion; `latest` is a convenience and nothing should depend on it.
+      - name: Derive tags
+        id: meta
+        uses: docker/metadata-action@c299e40c65443455700f0fdfc63efafe5b349051 # v5.10.0
+        with:
+          images: ${{ env.IMAGE }}
+          tags: |
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+            type=raw,value=latest
+
+      # The tagged commit's time, so rebuilding a tag reproduces the same BuildTime.
+      - name: Commit time
+        id: commit
+        run: echo "time=$(TZ=UTC0 git log -1 --date=format-local:%Y-%m-%dT%H:%M:%SZ --format=%cd)" >> "$GITHUB_OUTPUT"
+
+      # Both architectures matter for a cost agent: arm64 node pools are one of the cheapest
+      # optimisations a customer makes, so shipping amd64 only would exclude the clusters most
+      # likely to care about cost.
+      # On main it builds and pushes nothing, so a commit whose image does not build is never tagged.
+      - name: Build and push
+        id: build
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: ${{ github.ref_type == 'tag' }}
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          provenance: true
+          sbom: generator=docker/buildkit-syft-scanner:1.13.0@sha256:a190379321cf51fba8c284a1834555b55e7bf58d577d574db23370461defc430
+          build-args: |
+            VERSION=${{ github.ref_name }}
+            GIT_COMMIT=${{ github.sha }}
+            BUILD_TIME=${{ steps.commit.outputs.time }}
+
+      # BuildKit's provenance above is unsigned, so this is what proves the image was built here. Pushed
+      # beside the image too, where an admission controller looks for it. A storage record would need one
+      # more write scope and is read by no customer.
+      - name: Attest image
+        if: github.ref_type == 'tag'
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ${{ env.IMAGE }}
+          subject-digest: ${{ steps.build.outputs.digest }}
+          push-to-registry: true
+          create-storage-record: false
+
+  chart:
+    name: chart
+    needs: image
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      # The GitHub release, the chart and its attestation, all written on a tag alone.
+      contents: write
+      packages: write
+      id-token: write
+      attestations: write
+    env:
+      CHARTS: ghcr.io/${{ github.repository_owner }}/charts
+      TAG: ${{ github.ref_name }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@9f698171ed81b15d1823a05fc7211befd50c8ae0 # v6.0.3
+        with:
+          persist-credentials: false
+
+      # On main there is no tag and no pushed image, so the chart is packaged under stand-ins for both, and
+      # a commit whose chart does not package is never tagged.
+      - name: Package
+        env:
+          DIGEST: ${{ needs.image.outputs.digest }}
+        run: |
+          set -euo pipefail
+          if [ "$GITHUB_REF_TYPE" != tag ]; then
+            TAG=v0.0.0
+            DIGEST="sha256:$(printf '0%.0s' {1..64})"
+          fi
+          helm lint --strict chart --set clusterToken=lint
+          bash scripts/release-chart.sh "$TAG" "$DIGEST" "$RUNNER_TEMP/release"
+
+      # The attestation is pushed, and a pushed chart's manifest read, with Docker's credentials, which
+      # `helm registry login` below does not write.
+      - name: Log in to ghcr.io
+        if: github.ref_type == 'tag'
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # A version already in the registry is left as it is, and attested only when it is the chart packaged
+      # above: this job may run again after the push, but somebody else can have pushed the version too.
+      - name: Push chart
+        id: push
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          name="$(helm show chart chart | sed -n 's/^name: *//p')"
+          printf '%s' "$GH_TOKEN" | helm registry login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          bash scripts/push-chart.sh "$RUNNER_TEMP/release/$name-${TAG#v}.tgz" "$CHARTS" >> "$GITHUB_OUTPUT"
+          {
+            echo "Pushed $CHARTS/$name:${TAG#v}, which installs ghcr.io/$GITHUB_REPOSITORY:${TAG#v}."
+            echo
+            echo "The first push creates each package **private**. Make both public once, by hand:"
+            echo "Organization -> Packages -> kubernetes-agent and charts/$name -> Package settings -> Change visibility."
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Attest chart
+        if: github.ref_type == 'tag'
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ${{ steps.push.outputs.chart }}
+          subject-digest: ${{ steps.push.outputs.digest }}
+          push-to-registry: true
+          create-storage-record: false
+
+      # Last, so the release announces only what ghcr.io already serves and has attested. release.json is what Costnative
+      # reads as the newest agent. The tag's message is the version, a blank line and the reviewed notes; it
+      # is read through the API because a checkout can leave the tag without it.
+      - name: GitHub release
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "$TAG already has its release"
+            exit 0
+          fi
+          tag_object="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$TAG" --jq .object.sha)"
+          gh api "repos/$GITHUB_REPOSITORY/git/tags/$tag_object" --jq .message | tail -n +3 > "$RUNNER_TEMP/notes.md"
+          gh release create "$TAG" "$RUNNER_TEMP/release/release.json" --repo "$GITHUB_REPOSITORY" --title "$TAG" --notes-file "$RUNNER_TEMP/notes.md" --verify-tag

@@ -1,0 +1,236 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "costnative-agent values",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["existingSecret", "baseUrl", "pollingInterval", "kubelet", "collect", "proxy", "caBundle", "persistence", "image", "resources", "livenessProbe", "readinessProbe", "serviceAccount", "service", "serviceMonitor"],
+  "definitions": {
+    "stringMap": {
+      "type": "object",
+      "additionalProperties": { "type": "string" }
+    },
+    "quantities": {
+      "type": "object",
+      "additionalProperties": { "type": ["string", "number"] }
+    },
+    "probe": {
+      "description": "The timings of a probe whose path and port the chart fixes.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "initialDelaySeconds": { "type": "integer", "minimum": 0 },
+        "periodSeconds": { "type": "integer", "minimum": 1 },
+        "timeoutSeconds": { "type": "integer", "minimum": 1 },
+        "failureThreshold": { "type": "integer", "minimum": 1 }
+      }
+    },
+    "disruptionLimit": {
+      "description": "A pod count, or a percentage of the agent's one pod. null leaves the key unset.",
+      "oneOf": [
+        { "type": "integer", "minimum": 0 },
+        { "type": "string", "pattern": "^[0-9]+%$" },
+        { "type": "null" }
+      ]
+    }
+  },
+  "properties": {
+    "enabled": { "type": "boolean", "description": "For a parent chart's condition. The chart does not read it." },
+    "global": {
+      "description": "Set by Helm when this chart is a dependency of another.",
+      "type": "object"
+    },
+    "clusterToken": { "type": "string" },
+    "existingSecret": {
+      "description": "An existing Secret's name and the key holding the token.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "name": { "type": "string" },
+        "key": { "type": "string" }
+      }
+    },
+    "baseUrl": { "type": "string", "minLength": 1 },
+    "pollingInterval": {
+      "description": "The time between polls.",
+      "type": "string",
+      "enum": ["5s", "10s", "15s", "30s", "60s"]
+    },
+    "kubelet": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["addressTypes", "insecureSkipVerify"],
+      "properties": {
+        "addressTypes": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "enum": ["InternalIP", "InternalDNS", "Hostname", "ExternalIP", "ExternalDNS"]
+          }
+        },
+        "insecureSkipVerify": { "type": "boolean" }
+      }
+    },
+    "collect": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["podLabels", "podAnnotations"],
+      "properties": {
+        "podLabels": {
+          "description": "Label keys, or * alone in its own entry for every label. An empty list sends none.",
+          "type": "array",
+          "items": { "type": "string", "pattern": "^(\\*|[^*,\\s]+)$" }
+        },
+        "podAnnotations": {
+          "description": "Annotation keys. An empty list sends none.",
+          "type": "array",
+          "maxItems": 10,
+          "items": { "type": "string", "pattern": "^[^*,\\s]+$" }
+        },
+        "namespaceLabels": { "type": "boolean" },
+        "volumeClaimLabels": { "type": "boolean" }
+      }
+    },
+    "proxy": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["url", "existingSecret"],
+      "properties": {
+        "url": {
+          "description": "Empty, or an http:// or https:// URL. A value with credentials, under any scheme or none, passes here so the template refuses it without printing it; the alternative after the last | is the template's own credentials pattern.",
+          "type": "string",
+          "pattern": "^[^A-Za-z]*$|[Hh][Tt][Tt][Pp][Ss]?://|^\\s*([A-Za-z][A-Za-z0-9+.-]*://)?[^/?#]*@"
+        },
+        "existingSecret": {
+          "description": "An existing Secret's name and the key holding the proxy URL; both or neither.",
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "name": { "type": "string" },
+            "key": { "type": "string" }
+          }
+        }
+      }
+    },
+    "caBundle": {
+      "description": "An existing ConfigMap or Secret, one of the two, and the key holding PEM certificates.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "configMap": { "type": "string" },
+        "secret": { "type": "string" },
+        "key": { "type": "string", "minLength": 1 }
+      }
+    },
+    "logLevel": { "type": "string", "enum": ["debug", "info", "warn", "error"] },
+    "extraEnv": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["name"],
+        "properties": {
+          "name": { "type": "string", "minLength": 1 }
+        }
+      }
+    },
+    "persistence": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["enabled", "size"],
+      "properties": {
+        "enabled": { "type": "boolean" },
+        "size": { "type": "string", "minLength": 1 },
+        "storageClass": { "type": "string" },
+        "existingClaim": { "type": "string" }
+      }
+    },
+    "image": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "repository": { "type": "string", "minLength": 1 },
+        "tag": { "type": "string" },
+        "digest": {
+          "description": "Empty, or the image's sha256 digest.",
+          "type": "string",
+          "pattern": "^(sha256:[0-9a-f]{64})?$"
+        },
+        "pullPolicy": { "type": "string", "enum": ["Always", "IfNotPresent", "Never"] }
+      }
+    },
+    "imagePullSecrets": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["name"],
+        "properties": {
+          "name": { "type": "string", "minLength": 1 }
+        }
+      }
+    },
+    "nameOverride": { "type": "string" },
+    "fullnameOverride": { "type": "string" },
+    "resources": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "requests": { "$ref": "#/definitions/quantities" },
+        "limits": { "$ref": "#/definitions/quantities" },
+        "claims": {
+          "type": "array",
+          "items": { "type": "object" }
+        }
+      }
+    },
+    "nodeSelector": { "$ref": "#/definitions/stringMap" },
+    "tolerations": {
+      "type": "array",
+      "items": { "type": "object" }
+    },
+    "affinity": { "type": "object" },
+    "podLabels": { "$ref": "#/definitions/stringMap" },
+    "podAnnotations": { "$ref": "#/definitions/stringMap" },
+    "priorityClassName": { "type": "string" },
+    "dnsConfig": { "type": ["object", "null"] },
+    "podDisruptionBudget": {
+      "description": "Exactly one of the two; the template refuses both.",
+      "type": ["object", "null"],
+      "additionalProperties": false,
+      "properties": {
+        "maxUnavailable": { "$ref": "#/definitions/disruptionLimit" },
+        "minAvailable": { "$ref": "#/definitions/disruptionLimit" }
+      }
+    },
+    "livenessProbe": { "$ref": "#/definitions/probe" },
+    "readinessProbe": { "$ref": "#/definitions/probe" },
+    "serviceAccount": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "create": { "type": "boolean" },
+        "name": { "type": "string" },
+        "annotations": { "$ref": "#/definitions/stringMap" }
+      }
+    },
+    "podSecurityContext": { "type": "object" },
+    "securityContext": { "type": "object" },
+    "service": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["port"],
+      "properties": {
+        "port": { "type": "integer", "minimum": 1, "maximum": 65535 }
+      }
+    },
+    "serviceMonitor": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": { "type": "boolean" },
+        "interval": { "type": "string" },
+        "labels": { "$ref": "#/definitions/stringMap" }
+      }
+    }
+  }
+}
